@@ -1,1 +1,1 @@
-# Proyecto-Sincronizaci-n-y-Comunicaci-n-Procesos
+# Proyecto-Sincronizaci-n-y-Comunicacion-Procesos
