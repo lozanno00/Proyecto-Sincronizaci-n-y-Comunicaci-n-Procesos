@@ -11,7 +11,16 @@ import time
 import random
 import math
 
-__all__ = ["BoundedBuffer", "run_producer_consumer", "run_unietaxi"]
+__all__ = [
+	"BoundedBuffer",
+	"run_producer_consumer",
+	"run_unietaxi",
+	"start_simulation",
+	"pause_simulation",
+	"resume_simulation",
+	"stop_simulation",
+	"get_simulation_state"
+]
 
 class BoundedBuffer:
 	def __init__(self, maxsize, manager):
@@ -385,6 +394,9 @@ def start_simulation(grid_size=50, num_clients=6, num_taxis=3, requests_per_clie
 	requests_lock = mgr.Lock()
 	completed = mgr.list()
 	events = mgr.list()
+	# flags de control para los procesos
+	stop_flag = Value('b', False)
+	paused_flag = Value('b', False)
 
 	procs = []
 	# lanzar clientes
@@ -409,39 +421,54 @@ def start_simulation(grid_size=50, num_clients=6, num_taxis=3, requests_per_clie
 		'completed': completed,
 		'events': events,
 		'stop_flag': stop_flag,
-		'paused_flag': paused_flag
+		'paused_flag': paused_flag,
 	})
 	return True
 
+# funciones de control faltantes (exportadas en __all__)
 def pause_simulation():
-	if _sim_controller['paused_flag'] is None:
+	ctr = _sim_controller
+	if ctr.get('paused_flag') is None:
 		return False
-	_sim_controller['paused_flag'].value = True
-	return True
+	try:
+		ctr['paused_flag'].value = True
+		return True
+	except Exception:
+		return False
 
 def resume_simulation():
-	if _sim_controller['paused_flag'] is None:
+	ctr = _sim_controller
+	if ctr.get('paused_flag') is None:
 		return False
-	_sim_controller['paused_flag'].value = False
-	return True
+	try:
+		ctr['paused_flag'].value = False
+		return True
+	except Exception:
+		return False
 
 def stop_simulation():
 	ctr = _sim_controller
-	if ctr['proc_list'] is None:
+	if ctr.get('proc_list') is None:
 		return False
-	# pedir parada
-	if ctr['stop_flag'] is not None:
-		ctr['stop_flag'].value = True
+	# indicar parada
+	if ctr.get('stop_flag') is not None:
+		try:
+			ctr['stop_flag'].value = True
+		except Exception:
+			pass
 	# join y terminate
-	for p in list(ctr['proc_list']):
-		if p.is_alive():
-			p.join(timeout=1)
+	for p in list(ctr.get('proc_list', [])):
+		try:
+			if p.is_alive():
+				p.join(timeout=1)
 			if p.is_alive():
 				try:
 					p.terminate()
 				except Exception:
 					pass
 				p.join(timeout=0.5)
+		except Exception:
+			pass
 	# limpiar controlador
 	ctr['proc_list'] = None
 	ctr['manager'] = None
@@ -450,51 +477,62 @@ def stop_simulation():
 	ctr['requests'] = None
 	ctr['requests_lock'] = None
 	ctr['completed'] = None
+	ctr['events'] = None
 	ctr['stop_flag'] = None
 	ctr['paused_flag'] = None
 	return True
 
 def get_simulation_state():
 	ctr = _sim_controller
-	if ctr['proc_list'] is None:
+	if ctr.get('proc_list') is None:
 		return {'running': False}
-	# snapshot
-	taxis = list(ctr['taxis'])
-	clients = list(ctr['clients'])
-	requests = list(ctr['requests'])
-	completed = list(ctr['completed'])
-	events = list(ctr.get('events', []))
-	# calcular estadísticas simples
-	total_earnings = sum([c.get('fare',0) for c in completed])
+	# snapshots seguros
+	try:
+		taxis = list(ctr['taxis']) if ctr.get('taxis') is not None else []
+		clients = list(ctr['clients']) if ctr.get('clients') is not None else []
+		requests = list(ctr['requests']) if ctr.get('requests') is not None else []
+		completed = list(ctr['completed']) if ctr.get('completed') is not None else []
+		events = list(ctr.get('events') or [])
+	except Exception:
+		taxis, clients, requests, completed, events = [], [], [], [], []
+
+	# estadísticas
+	total_earnings = sum([c.get('fare', 0) for c in completed])
 	available = sum(1 for t in taxis if t.get('status') == 'available')
-	total_taxis = len(taxis)
+	total_taxis = len(taxi)
 	clients_waiting = len(requests)
 	services_active = sum(1 for t in taxis if t.get('status') != 'available') + clients_waiting
-	# calificación promedio
-	ratings = [t.get('rating',0) for t in taxis if t.get('rating') is not None]
-	avg_rating = round(sum(ratings)/len(ratings),1) if ratings else 0.0
-	# servicios por hora (últimas 24h) - simplificado: conteo por hora local del campo ts_str si existe
+
+	ratings = [t.get('rating', 0) for t in taxis if t.get('rating') is not None]
+	avg_rating = round(sum(ratings) / len(ratings), 1) if ratings else 0.0
+
+	# servicios por hora (24h simplificado)
 	hour_buckets = {}
 	for c in completed:
 		ts = c.get('ts')
 		if ts:
 			h = time.localtime(ts).tm_hour
-			hour_buckets[h] = hour_buckets.get(h,0) + 1
-	# preparar array de last 24 hours counts
+			hour_buckets[h] = hour_buckets.get(h, 0) + 1
 	now_h = time.localtime().tm_hour
 	services_by_hour = []
 	for i in range(24):
 		h = (now_h - i) % 24
-		services_by_hour.append({'hour': h, 'count': hour_buckets.get(h,0)})
+		services_by_hour.append({'hour': h, 'count': hour_buckets.get(h, 0)})
 	services_by_hour.reverse()
 
-	# limitar eventos a últimos 50
-	events_sorted = sorted(events, key=lambda e: e.get('ts',0))
+	events_sorted = sorted(events, key=lambda e: e.get('ts', 0))
 	events_tail = events_sorted[-50:]
+
+	paused_val = False
+	if ctr.get('paused_flag') is not None:
+		try:
+			paused_val = bool(ctr['paused_flag'].value)
+		except Exception:
+			paused_val = False
 
 	return {
 		'running': True,
-		'paused': bool(ctr['paused_flag'].value),
+		'paused': paused_val,
 		'taxis': taxis,
 		'clients': clients,
 		'requests': requests,
@@ -506,9 +544,8 @@ def get_simulation_state():
 			'taxis_available': available,
 			'total_taxis': total_taxis,
 			'clients_waiting': clients_waiting,
-			'total_earnings': round(total_earnings,2),
+			'total_earnings': round(total_earnings, 2),
 			'avg_rating': avg_rating,
 			'services_by_hour': services_by_hour
 		}
 	}
-# --- fin nuevas adiciones ---
